@@ -1476,8 +1476,11 @@ run_cfb_simulation <- function(input_data, n_sims = 10000,
              list(points = "points", rec = "rec", rec_yds = "rec_yds", car = "car", rush_yds = "rush_yds",
                   pass_yds = "pass_yds", pass_td = "pass_td", off_td = "off_td"), "team"),
            gts_stat_summ(data.table(SimID = seq_len(n_sims), game = paste(sort(unique(A$team)), collapse = " vs "), total = draw$ptsF + draw$ptsD,
-                                    margin = draw$ptsF - draw$ptsD, fav_pts = draw$ptsF, dog_pts = draw$ptsD), c(Game = "game"),
-             list(total = "total", margin = "margin", fav_pts = "fav_pts", dog_pts = "dog_pts"), "game", list(total = c(40, 50, 60), margin = c(7, 14))))
+                                    margin = draw$ptsF - draw$ptsD, fav_pts = draw$ptsF, dog_pts = draw$ptsD,
+                                    fav_pass_yds = draw$fpyds, dog_pass_yds = draw$dpyds, fav_pass_td = draw$fptd, dog_pass_td = draw$dptd), c(Game = "game"),
+             list(total = "total", margin = "margin", fav_pts = "fav_pts", dog_pts = "dog_pts",
+                  fav_pass_yds = "fav_pass_yds", dog_pass_yds = "dog_pass_yds", fav_pass_td = "fav_pass_td", dog_pass_td = "dog_pass_td"),
+             "game", list(total = c(40, 50, 60), margin = c(7, 14))))
     })
 
   say("done", 1)
