@@ -19,6 +19,7 @@ source("lineup_rules.R")
 source("cash_game_module.R")
 source("lineup_lab_module.R")
 source("stat_quantiles.R")   # Engine review stat quantiles; inert unless options(gts.stat_quantiles = TRUE)
+source("mma_selection.R")    # MMA classic pool: top N by P99 ceiling (20 Nov 2026 lineup-process study)
 
 # Source all sport engines once at startup.
 # Never re-source inside reactive observers — re-sourcing re-executes all
@@ -96,6 +97,9 @@ sim_box_plot <- function(st, levels, color, fill, title, x_title, h_px, margin_l
 load_sport_input <- function(file_path, sport, config, slate = NULL, game = NULL) {
   reader_map <- list(
     GOLF = read_golf_input,
+    GOLF_SHOWDOWN_FLEX    = read_golf_input,
+    GOLF_SHOWDOWN_CAPTAIN = read_golf_input,
+    GOLF_WEEKEND          = read_golf_input,
     F1   = read_f1_input,
     CBB  = read_cbb_input,
     NBA  = read_nba_input,
@@ -409,6 +413,14 @@ ui <- dashboardPage(
     ")),
     
     tags$script(HTML(r"(
+      // Keep-alive: ping the server every 15s so idle/background tabs and
+      // proxies don't drop the websocket (grey screen). Harmless if unused.
+      setInterval(function() {
+        try {
+          if (window.Shiny && Shiny.shinyapp && Shiny.shinyapp.isConnected())
+            Shiny.setInputValue('gts_keepalive', Date.now(), {priority: 'event'});
+        } catch (e) {}
+      }, 15000);
             // Filename — use shiny:inputchanged as primary (most reliable across versions)
       // This fires after Shiny has fully processed the upload
       $(document).on('shiny:inputchanged', function(e) {
@@ -1078,6 +1090,28 @@ server <- function(input, output, session) {
         rv$sport_visuals      <- NULL
         rv$full_sim_results   <- NULL
         
+      } else if (rv$sport %in% c("GOLF_SHOWDOWN_FLEX", "GOLF_SHOWDOWN_CAPTAIN", "GOLF_WEEKEND")) {
+        # Golf showdown / Weekend Golf: mode and contest come from the config (the sheet's Event-tab Showdown
+        # cell); the round comes from the Event tab's Round cell (default 1)
+        result   <- run_golf_showdown_simulation(
+          input_data        = rv$input_data,
+          n_sims            = input$n_sims,
+          mode              = rv$config$showdown_mode,
+          contest           = rv$config$contest %||% "showdown",
+          progress_callback = function(v, m) progress$set(value = v, detail = m)
+        )
+        rv$simulation_results <- result$sim_results
+        rv$sim_metadata       <- result$sim_metadata
+        rv$golf_no_cut        <- TRUE
+        rv$golf_cut_note      <- NULL
+        # Round 2+ showdown (Event tab `Round`): R1.. scores on the Player tab are fixed in the sim.
+        if (isTRUE(result$round > 1L) && !isTRUE(result$conditioned))
+          showNotification(sprintf("Round %d showdown: no R1-R%d scores on the sheet, so the odds were fitted as-is and the round is NOT conditioned on what was played.",
+                                   result$round, result$round - 1L), type = "warning", duration = 12)
+        rv$has_fd             <- FALSE
+        rv$sport_visuals      <- NULL
+        rv$full_sim_results   <- NULL
+
       } else {
         sim_function <- get(rv$config$simulation$function_name)
         result       <- sim_function(
@@ -1586,7 +1620,7 @@ server <- function(input, output, session) {
     progress <- Progress$new(session); on.exit(progress$close())
     tryCatch({
       
-      if (rv$sport == "GOLF") {
+      if (rv$sport %in% c("GOLF", "GOLF_SHOWDOWN_FLEX", "GOLF_WEEKEND")) {   # flex showdown / weekend: same exact per-sim optimum
         progress$set(message="Finding optimal DK Golf lineups...", value=0)
         no_cut    <- rv$golf_no_cut %||% FALSE
         dk_config  <- list(platform="DK", roster_size=rv$config$roster_sizes$DK,
@@ -1673,9 +1707,10 @@ server <- function(input, output, session) {
         progress$set(message="Finding optimal CBB lineups...", value=0)
         cbb_opt_config <- list(salary_cap=rv$config$salary_caps$DK,
                                percentiles=c(0.01,0.05,0.10,0.20),
-                               platform_col="DKScore", max_lineups=5000)
+                               platform_col="DKScore", max_lineups=5000,
+                               pool_spread=rv$config$pool_spread %||% 0)
         progress$set(detail="Phase 1: Building lineup pool (per-sim LP)...", value=0.05)
-        lineup_data  <- find_optimal_lineups_cbb(rv$simulation_results, rv$sim_metadata,
+        lineup_data  <- (if (exists("find_optimal_lineups_cbb_par")) find_optimal_lineups_cbb_par else find_optimal_lineups_cbb)(rv$simulation_results, rv$sim_metadata,
                                                  cbb_opt_config, verbose=TRUE)
         progress$set(detail=sprintf("Phase 2: Scoring %s lineups...",
                                     format(nrow(lineup_data$unique_lineups), big.mark=",")), value=0.35)
@@ -1944,7 +1979,7 @@ server <- function(input, output, session) {
                            cpt_multiplier=rv$config$showdown_config$DK$captain_multiplier %||% 1.5,
                            acpt_multiplier=rv$config$showdown_config$DK$acpt_multiplier %||% 1.25,
                            progress_frequency=500, use_parallel=TRUE,
-                           max_lineups=rv$config$max_lineups %||% 5000L,
+                           max_lineups=rv$config$dk_candidate_lineups %||% rv$config$max_lineups %||% 5000L,
                            enum_keep=rv$config$enum_keep %||% 50000L,
                            enum_band_target=rv$config$enum_band_target,
                            # the enumerator's showdown band is sized by sport
@@ -1978,7 +2013,28 @@ server <- function(input, output, session) {
           opt_config$cash_keep         <- rv$config$cash_keep %||% 2000L
         }
         progress$set(detail="Phase 1: Building lineup pool...", value=0.05)
-        lineup_data <- find_optimal_lineups(opt_data, opt_config, mode=dk_mode, k=1, verbose=TRUE,
+        # Big enumeration pools (golf showdown: 60 golfers = 57M rosters in the band):
+        # build the pool from the top `enum_pool_top` players by mean score and rank
+        # it on the first `enum_sims_max` sims. Scoring below still uses every sim
+        # and every player. Both keys are opt-in per sport config; absent = unchanged.
+        phase1_data <- opt_data
+        if (identical(dk_mode, "enum_captain") && !is.null(rv$config$enum_pool_top)) {
+          # Top (N - V) by mean score, plus the V best mean-per-dollar of the rest: the cheap value plays
+          # a lineup needs to fit under the cap (top-by-mean alone can leave no legal lineup).
+          pm <- phase1_data[, .(m = mean(FantasyPoints), sal = Salary[1]), by = Player][order(-m)]
+          nv <- rv$config$enum_pool_value %||% 0L
+          nt <- min(nrow(pm), rv$config$enum_pool_top)
+          keep_p <- pm$Player[seq_len(max(0L, nt - nv))]
+          rest <- pm[!Player %in% keep_p][order(-(m / sal))]
+          keep_p <- c(keep_p, rest$Player[seq_len(min(nrow(rest), nv))])
+          phase1_data <- phase1_data[Player %in% keep_p]
+        }
+        if (identical(dk_mode, "enum_captain") && !is.null(rv$config$enum_sims_max)) {
+          sid <- sort(unique(phase1_data$SimID))
+          if (length(sid) > rv$config$enum_sims_max)
+            phase1_data <- phase1_data[SimID %in% sid[seq_len(rv$config$enum_sims_max)]]
+        }
+        lineup_data <- find_optimal_lineups(phase1_data, opt_config, mode=dk_mode, k=1, verbose=TRUE,
                                             progress_callback=function(frac, detail)
                                               progress$set(value=0.05 + frac*0.30, detail=detail))
         # DK showdown rule: a captain-mode lineup needs players from BOTH
@@ -1989,6 +2045,10 @@ server <- function(input, output, session) {
         # metadata has no Team column (F1), so gating on mode alone is safe.
         if (dk_mode %in% c("combinatorial_captain", "enum_captain"))
           lineup_data <- drop_single_team_sd(lineup_data, rv$sim_metadata, platform = "DK")
+        # MMA classic: keep the top dk_pool_size optimal-in-some-sim lineups by P99 ceiling (mma_selection.R); no-op for every other sport.
+        if (identical(dk_mode, "combinatorial") && !is.null(rv$config$dk_pool_size))
+          lineup_data <- tryCatch(mma_trim_pool_by_ceiling(lineup_data, opt_data, rv$config$dk_pool_size),
+                                  error=function(e) { cat("MMA pool trim skipped:", conditionMessage(e), "\n"); lineup_data })
         # Lives beside the pool, not in it: calculate_distribution_metrics
         # returns a plain data.table and would drop anything attached here.
         rv$dk_cash_curve <- lineup_data$cash
@@ -2259,7 +2319,22 @@ server <- function(input, output, session) {
                           cpt_multiplier = 1.5)
         progress$set(message=sprintf("Finding optimal CBB Showdown lineups (%s)...", selected_sd),
                      detail="Phase 1: Building lineup pool...", value=0.05)
-        lineup_data <- find_optimal_lineups_cbb_sd(sd_sim, sd_meta, sd_config, verbose=TRUE)
+        # 2 Nov 2026: CBB showdown now enumerates every legal CPT + 5 in the salary band (enum_captain, as NHL / NBA / Soccer SD) instead of the per-sim greedy
+        # find_optimal_lineups_cbb_sd, which stays as the serial fallback if the enumerator errors or returns nothing. CPT salary is 1.5 x the UTIL (SDSalary) salary on DK, so the
+        # enumerator's own cpt_multiplier reproduces CPTSalary exactly (the sheet's CPT_Salary / UTIL_Salary is 1.5 for every player).
+        lineup_data <- tryCatch({
+          sd_enum_data <- prepare_optimization_data(sd_sim, sd_meta, "SD")
+          if (!"Team" %in% names(sd_enum_data)) sd_enum_data <- merge(sd_enum_data, unique(sd_meta[, .(Player, Team)], by = "Player"), by = "Player")
+          sd_enum_cfg <- list(roster_size = 6L, salary_cap = sd_config$salary_cap, percentiles = sd_config$percentiles, platform_col = "DKScore",
+                              cpt_multiplier = 1.5, max_lineups = 5000L, sport = "CBB")
+          ld <- find_optimal_lineups(sd_enum_data, sd_enum_cfg, mode = "enum_captain", k = 1, verbose = TRUE)
+          ld <- tryCatch(drop_single_team_sd(ld, sd_meta), error = function(e) ld)
+          if (NROW(ld$unique_lineups) == 0) stop("enum_captain returned no lineups")
+          ld
+        }, error = function(e) {
+          message("CBB showdown enumerator failed (", conditionMessage(e), ") - falling back to find_optimal_lineups_cbb_sd")
+          find_optimal_lineups_cbb_sd(sd_sim, sd_meta, sd_config, verbose=TRUE)
+        })
         progress$set(detail=sprintf("Phase 2: Scoring %s lineups...",
                                     format(nrow(lineup_data$unique_lineups), big.mark=",")), value=0.35)
         opt_data_sd  <- prepare_optimization_data(sd_sim, sd_meta, "SD")
