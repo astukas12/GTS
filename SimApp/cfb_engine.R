@@ -556,7 +556,10 @@ read_cfb_input <- function(file_path, slate = NULL, game = NULL) {
                # split the work (only one is in the DK pool), `kicker` is credited this share of the team's made field
                # goals and extra points, thinned per event. fg_share 0.5 + xp_share 1 = half the FGs, every XP.
                fg_share = as.numeric(o$fg_share %||% NA),
-               xp_share = as.numeric(o$xp_share %||% NA))
+               xp_share = as.numeric(o$xp_share %||% NA),
+               # PYS EXACT (5 Dec 2026): non-empty = the pys_target is the ask itself, no 50:50 blend with the regression
+               # (a named per-team override for a structural case, e.g. a converted-WR quarterback's run-first script)
+               pys_exact = as.character(o$pys_exact %||% NA_character_))
   }), fill = TRUE)
 
   # OPTIONAL `projections` / `etr` tabs, read raw. `projections` carries the
@@ -930,6 +933,11 @@ run_cfb_simulation <- function(input_data, n_sims = 10000,
     f_reg <- file.path(CFB_DATA_DIR, "cfb_pys_reg.rds")
     rg <- cfb_pys_reg_ask(if (file.exists(f_reg)) readRDS(f_reg) else NULL, G, fav, dog, PL)
     pys_ask <- c(f = cfb_pys_blend(pys_read[["f"]], rg$f), d = cfb_pys_blend(pys_read[["d"]], rg$d))
+    if ("pys_exact" %in% names(TT)) {   # per-team override: that side's ask is the read, unblended
+      ex <- setNames(nzchar(trimws(as.character(TT$pys_exact))) & !is.na(TT$pys_exact), TT$team)
+      if (isTRUE(ex[[fav]])) pys_ask[["f"]] <- pys_read[["f"]]
+      if (isTRUE(ex[[dog]])) pys_ask[["d"]] <- pys_read[["d"]]
+    }
     say(sprintf("pys ask: %s read %s reg %s -> %.3f | %s read %s reg %s -> %.3f%s",
                 fav, format(round(pys_read[["f"]], 3)), format(round(rg$f, 3)), pys_ask[["f"]],
                 dog, format(round(pys_read[["d"]], 3)), format(round(rg$d, 3)), pys_ask[["d"]],
