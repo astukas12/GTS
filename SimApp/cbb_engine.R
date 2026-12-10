@@ -480,6 +480,8 @@ run_cbb_simulation <- function(input_data, n_sims = 10000, config = NULL, progre
   # ── players: team tab rows that are in the IDs tab (the IDs tab is authoritative for ids / salaries) ──────────────────
   cb("Building player roster...", 0.03)
   slate_cols <- c("Player", "DKID", "FDID", "DKSalary", "FDSalary", "PosGroup", "FDPosGroup", "GameKey", "SimKey", "GameTime", "GameRank", "Team")
+  # 5 Dec 2026 (ONE SHEET PER DAY): other classic draft groups on the same workbook (DKID_<dg>, DKSalary_<dg>, DKPos_<dg>), kept for the app SLATE picker (the NBA pattern)
+  slate_cols <- c(slate_cols, grep("^(DKID|DKSalary|DKPos)_[0-9]+$", names(slate), value = TRUE))
   drop_tab <- c("DKSal", "FDSal", "DKSalary", "FDSalary", "DKID", "FDID", "PosGroup", "FDPosGroup", "GameKey", "SimKey", "GameTime", "GameRank")
   player_list <- rbindlist(lapply(team_abbrevs, function(team) {
     tab <- v1$players[Team == team]; sl <- slate[Team == team, ..slate_cols]
@@ -522,6 +524,7 @@ run_cbb_simulation <- function(input_data, n_sims = 10000, config = NULL, progre
   cb("Building metadata...", 0.96)
   keep_cols <- intersect(c("Name", "DKID", "FDID", "DKSalary", "FDSalary", "DKOwn", "FDOwn", "PosGroup", "FDPosGroup", "Team", "GameKey", "SimKey",
                            "GameTime", "GameRank", "RGProj", "RGFDProj", "Mins", "pred_min", "pf40"), names(player_list))
+  keep_cols <- c(keep_cols, grep("^(DKID|DKSalary|DKPos)_[0-9]+$", names(player_list), value = TRUE))
   metadata <- unique(player_list[, ..keep_cols], by = "Name"); setnames(metadata, "Name", "Player")
   metadata[, GameTimeSort := as.numeric(as.POSIXct(paste(Sys.Date(), GameTime), format = "%Y-%m-%d %I:%M %p", tz = "America/New_York"))]
   if (length(input_data$sd_ids) > 0) {

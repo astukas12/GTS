@@ -2694,13 +2694,14 @@ server <- function(input, output, session) {
     # NBA: one workbook can carry the ids of every classic draft group of the night (DKID_<dg>, DKSalary_<dg>,
     # DKPos_<dg> on the Players tab). One SLATE pill row picks the classic; the sim is the same (20 Oct 2026).
     nba_slate_selector <- NULL
-    if (isTRUE(rv$sport == "NBA") && !is.null(rv$sim_metadata)) {
+    if (isTRUE(rv$sport %in% c("NBA", "CBB")) && !is.null(rv$sim_metadata)) {   # CBB 5 Dec 2026: one workbook per day carries every classic draft group
       alt <- sub("^DKID_", "", grep("^DKID_[0-9]+$", names(rv$sim_metadata), value = TRUE))
       if (length(alt)) {
         base <- rv$nba_meta_main %||% rv$sim_metadata
         n_g  <- function(ids) length(unique(base$GameKey[!is.na(ids) & ids != "NA" & ids != ""]))
         keys <- c("main", alt)
-        labs <- c(sprintf("Main classic - %d games", n_g(base$DKID)),
+        cbb_lab <- function(ids, nm) { ok <- !is.na(ids) & ids != "NA" & ids != ""; t0 <- suppressWarnings(min(base$GameTimeSort[ok], na.rm = TRUE)); tt <- if (is.finite(t0)) format(as.POSIXct(t0, origin = "1970-01-01", tz = "America/New_York"), "%I:%M %p") else ""; sprintf("%s classic - %d games, %s ET", nm, n_g(ids), sub("^0", "", tt)) }
+        labs <- if (isTRUE(rv$sport == "CBB")) c(cbb_lab(base$DKID, "Early"), vapply(alt, function(g) cbb_lab(base[[paste0("DKID_", g)]], "Main"), "")) else c(sprintf("Main classic - %d games", n_g(base$DKID)),
                   vapply(alt, function(g) sprintf("Late classic %s - %d games", g, n_g(base[[paste0("DKID_", g)]])), ""))
         cur <- rv$nba_classic %||% "main"
         nba_slate_selector <- div(id = "nba_slate_pills", style = "margin-bottom:14px;",
@@ -2769,7 +2770,7 @@ server <- function(input, output, session) {
   # NBA slate picker (20 Oct 2026; 21 Oct: also that slate's own ownership, DKOwn_<dg>). A classic: same sim, that contest's DK ids / salaries / positions (players not in it
   # lose their salary and drop out of the DK pool). The old contest's DK pool and portfolio go.
   observeEvent(input$nba_slate_select, {
-    req(isTRUE(rv$sport == "NBA"), rv$sim_metadata)
+    req(isTRUE(rv$sport %in% c("NBA", "CBB")), rv$sim_metadata)
     key <- input$nba_slate_select
     if (identical(key, rv$nba_classic %||% "main")) return()
     if (is.null(rv$nba_meta_main)) rv$nba_meta_main <- copy(rv$sim_metadata)
