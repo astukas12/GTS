@@ -795,7 +795,7 @@ run_nba_simulation_v2 <- function(input_data, n_sims = 10000, config = NULL, pro
     }
   }
   n_p <- nrow(slate); cb("Drawing player scenarios...", 0.05)
-  M <- setNames(lapply(c(stats, "dk", "fd"), function(s) matrix(0, n_p, n_sims)), c(stats, "dk", "fd"))
+  M <- setNames(lapply(c(stats, "min", "dk", "fd"), function(s) matrix(0, n_p, n_sims)), c(stats, "min", "dk", "fd"))   # "min": the drawn minutes, kept for the stat quantiles (22 Oct 2026); draws nothing
   rr <- function(x) floor(x + runif(length(x)))
   for (i in seq_len(n_p)) {
     if (!is.na(sb)) set.seed(seed_hash("player", slate$Player[i], n_sims))
@@ -812,6 +812,7 @@ run_nba_simulation_v2 <- function(input_data, n_sims = 10000, config = NULL, pro
     sc <- mins / h$min[j] * rscale * ra * exp(rnorm(n_sims, 0, sg) - sg^2 / 2)
     cft <- cf[[slate$Team[i]]]; if (is.null(cft) || is.na(cft)) cft <- 1
     for (s in stats) M[[s]][i, ] <- rr(h[[s]][j] * sc * (if (s %in% c("pts", "fgm", "tpm", "ftm")) cft else 1))
+    M$min[i, ] <- mins
     if (n_sims >= 1000 && i %% 25 == 0) cb(sprintf("Drawing player scenarios (%d/%d)...", i, n_p), 0.05 + 0.8 * i / n_p)
   }
   M }
@@ -869,6 +870,16 @@ run_nba_simulation_v2 <- function(input_data, n_sims = 10000, config = NULL, pro
     data.table(Team = t, DKAvgFP = round(mean(colSums(M$dk[ix, , drop = FALSE])), 1), FDAvgFP = round(mean(colSums(M$fd[ix, , drop = FALSE])), 1),
                AvgFP = round(mean(colSums(M$dk[ix, , drop = FALSE])), 1), pts = round(mean(colSums(M$pts[ix, , drop = FALSE])), 1)) }), fill = TRUE)
   setorder(tmeans, -DKAvgFP)
+  svis <- list(teams = teams, player_means = pm, team_means = tmeans)
+  # Engine review (stat_quantiles.R): the drawn minutes per player and per team (the sheet's mean minutes scaled by the drawn ratio / game pattern).
+  # Off unless the review's re-sim worker sets options(gts.stat_quantiles = TRUE); reads M, draws no random numbers; a failure is a warning.
+  if (exists("gts_stat_q_on") && gts_stat_q_on())
+    svis <- gts_stat_attach(svis, function() {
+      Dm <- data.table(SimID = rep(seq_len(n_sims), each = n_p), player = rep(pn, times = n_sims), team = rep(tm, times = n_sims), min = as.vector(M$min))
+      Tm <- Dm[, .(min = sum(min)), by = .(SimID, team)]
+      list(gts_stat_summ(Dm, c(Player = "player", Team = "team"), list(min = "min"), "player", list(min = c(20, 30, 36, 40))),
+           gts_stat_summ(Tm, c(Team = "team"), list(min = "min"), "team"))
+    })
   list(sim_results = sim_results[Player %in% metadata$Player], metadata = metadata, has_fd = has_fd, has_sd = has_sd,
-       sport_visuals = list(teams = teams, player_means = pm, team_means = tmeans))
+       sport_visuals = svis)
 }

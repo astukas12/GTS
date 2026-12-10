@@ -1990,7 +1990,15 @@ run_nfl_simulation <- function(input_data, n_sims = 10000, config = NULL,
                   pa = "pa", dk_fpts = "DKScore"), "player"),
            gts_stat_summ(tg, c(Team = "team"),
              list(points = "points", rec = "rec", rec_yds = "rec_yds", car = "car", rush_yds = "rush_yds",
-                  pass_yds = "pass_yds", pass_td = "pass_td", off_td = "off_td"), "team"))
+                  pass_yds = "pass_yds", pass_td = "pass_td", off_td = "off_td"), "team"),
+           gts_stat_summ(data.table(SimID = seq_len(n_sims), game = paste(sort(unique(A$team)), collapse = " vs "), total = draw$ptsF + draw$ptsD,
+                                    margin = draw$ptsF - draw$ptsD, fav_pts = draw$ptsF, dog_pts = draw$ptsD,
+                                    fav_pass_yds = draw$fpass_yds, dog_pass_yds = draw$dpass_yds, fav_cmp = draw$fcmp, dog_cmp = draw$dcmp,
+                                    fav_carries = draw$fcarries, dog_carries = draw$dcarries, fav_rush_yds = draw$frush_yds, dog_rush_yds = draw$drush_yds), c(Game = "game"),
+             list(total = "total", margin = "margin", fav_pts = "fav_pts", dog_pts = "dog_pts",
+                  fav_pass_yds = "fav_pass_yds", dog_pass_yds = "dog_pass_yds", fav_cmp = "fav_cmp", dog_cmp = "dog_cmp",
+                  fav_carries = "fav_carries", dog_carries = "dog_carries", fav_rush_yds = "fav_rush_yds", dog_rush_yds = "dog_rush_yds"),
+             "game", list(total = c(40, 50, 60), margin = c(7, 14))))
     })
 
   say("done", 1)
