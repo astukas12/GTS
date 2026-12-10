@@ -19,6 +19,25 @@ library(data.table)
 # WIN BONUS LOOKUP
 # ============================================================================
 
+# Winner/loser base-score correlation (added 9 Dec 2026, backtested in MMA/backtest_20261209/WL_CORR_FINDINGS.md).
+# Fighters in one bout are not independent given the outcome: in R1 finishes both score more together (+), elsewhere slightly opposite (-).
+# The loser's draws are re-ordered to a Gaussian-copula rank correlation with the winner's; each marginal is unchanged. Bouts stay independent.
+# Rho by outcome = walk-forward, recency-weighted, shrunk estimates. Switch off: options(gts.mma_wl_corr = FALSE).
+MMA_WL_RHO <- c(R1 = 0.188, QuickWin_R1 = -0.072, R2 = -0.059, R3 = -0.040, R4 = -0.078, R5 = -0.078,
+                Decision3 = -0.098, Decision5 = 0.073)
+# 5-round bouts (main events / titles) have their own rho for finishes, shrunk toward the pooled value (K = 60 fights)
+MMA_WL_RHO5 <- c(R1 = 0.211, QuickWin_R1 = -0.101, R2 = -0.017, R3 = 0.026, R4 = -0.130, R5 = -0.130,
+                 Decision5 = 0.086)
+wl_reorder <- function(w, l_list, rho) {
+  n <- length(w)
+  if (n < 30L || is.na(rho) || abs(rho) < 1e-9) return(l_list)
+  zw  <- qnorm(rank(w, ties.method = "random") / (n + 1))
+  tgt <- rho * zw + sqrt(1 - rho^2) * rnorm(n)
+  rk  <- rank(tgt, ties.method = "random")
+  ord <- order(l_list[[1]])
+  # same permutation for every score type (DK/FD): the loser at DK rank r is paired with the winner at target rank r
+  lapply(l_list, function(l) l[ord][rk])
+}
 # Win bonus lookup tables (total bonus added to base fight action scores per outcome)
 # Source: verified from original MMA app
 DK_WIN_BONUSES <- list(
@@ -242,6 +261,7 @@ run_mma_simulation <- function(input_data, n_sims, config, progress_callback = N
           SimStart = fight_sim_counter,
           SimEnd   = fight_sim_counter + n_oc - 1L,
           N        = n_oc,
+          Dec5     = is_5r,
           W_DK_P5 = sr$Winner_DK_Base_P5,  W_DK_P10 = sr$Winner_DK_Base_P10,
           W_DK_P25= sr$Winner_DK_Base_P25, W_DK_P50 = sr$Winner_DK_Base_P50,
           W_DK_P75= sr$Winner_DK_Base_P75, W_DK_P90 = sr$Winner_DK_Base_P90,
@@ -296,6 +316,14 @@ run_mma_simulation <- function(input_data, n_sims, config, progress_callback = N
                                      row$L_FD_P50, row$L_FD_P75, row$L_FD_P90,
                                      row$L_FD_P95, n_oc)
     
+    if (!isFALSE(getOption("gts.mma_wl_corr"))) {
+      rho_key <- if (oc == "Decision") (if (isTRUE(row$Dec5)) "Decision5" else "Decision3") else oc
+      rho <- if (isTRUE(row$Dec5) && rho_key %in% names(MMA_WL_RHO5)) unname(MMA_WL_RHO5[rho_key]) else unname(MMA_WL_RHO[rho_key])
+      if (length(rho) == 1L && !is.na(rho)) {
+        lr <- wl_reorder(w_dk, list(l_dk, l_fd), rho)
+        l_dk <- lr[[1]]; l_fd <- lr[[2]]
+      }
+    }
     result_list[[result_idx]] <- data.table(
       SimID    = sim_ids, Player = row$Winner,
       DKScore  = w_dk,    FDScore = w_fd,
