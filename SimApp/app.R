@@ -1221,11 +1221,11 @@ server <- function(input, output, session) {
     }
     display_cols <- intersect(
       c(player_cols, "WinRate","Top1Pct","Top5Pct","Top10Pct","Top20Pct",
-        "TotalSalary","AvgOwn","CumulativeStarting","AvgStart"),
+        "Win6Pct","TotalSalary","AvgOwn","CumulativeStarting","AvgStart"),
       names(optimal_lineups))
     display_table <- optimal_lineups[, ..display_cols]
     rename_map <- c("WinRate"="Win","Top1Pct"="Top1","Top5Pct"="Top5","Top10Pct"="Top10","Top20Pct"="Top20",
-                    "TotalSalary"="Salary","CumulativeStarting"="TotalStart")
+                    "TotalSalary"="Salary","CumulativeStarting"="TotalStart","Win6Pct"="Win 6 %")
     for (o in names(rename_map)) if (o %in% names(display_table)) setnames(display_table, o, rename_map[[o]])
     display_table
   }
@@ -2066,8 +2066,10 @@ server <- function(input, output, session) {
                                                           progress$set(value=0.70 + frac*0.30, detail=detail))
         progress$set(detail="Phase 3: Adding custom metrics...", value=0.90)
         final_results <- add_custom_metrics(final_results, rv$sim_metadata, rv$config)
-        # Strip MMA win-count metrics (not needed for lineup building)
-        for (wc in intersect(c("TotalEW","Win6Pct","Win5PlusPct"), names(final_results)))
+        # Strip MMA win-count metrics (not needed for lineup building). MMA classic keeps
+        # Win6Pct (share of sims in which all six fighters win) as a column and filter.
+        drop_wc <- c("TotalEW","Win5PlusPct", if (!identical(rv$sport, "MMA")) "Win6Pct")
+        for (wc in intersect(drop_wc, names(final_results)))
           final_results[, (wc) := NULL]
         rv$dk_optimal_lineups <- final_results
       }
@@ -3108,7 +3110,7 @@ server <- function(input, output, session) {
         AtLeast5=list(label="5+ Cut%",format="decimal",step=1),
         EarlyLateCount=list(label="Early/Late Golfers",format="whole",step=1),
         TotalEW=list(label="Exp Wins",format="decimal",step=0.1),
-        Win6Pct=list(label="All Win%",format="decimal",step=1),
+        Win6Pct=list(label="All 6 Win %",format="decimal",step=0.1),
         Win5PlusPct=list(label="5+ Win%",format="decimal",step=1)
       )
       sliders <- Filter(Negate(is.null), lapply(range_cols, function(col) {
