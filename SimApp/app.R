@@ -1221,7 +1221,7 @@ server <- function(input, output, session) {
     }
     display_cols <- intersect(
       c(player_cols, "WinRate","Top1Pct","Top5Pct","Top10Pct","Top20Pct",
-        "Win6Pct","TotalSalary","AvgOwn","CumulativeStarting","AvgStart"),
+        if (identical(rv$sport, "MMA")) "Win6Pct", "TotalSalary","AvgOwn","CumulativeStarting","AvgStart"),
       names(optimal_lineups))
     display_table <- optimal_lineups[, ..display_cols]
     rename_map <- c("WinRate"="Win","Top1Pct"="Top1","Top5Pct"="Top5","Top10Pct"="Top10","Top20Pct"="Top20",
@@ -3110,7 +3110,7 @@ server <- function(input, output, session) {
         AtLeast5=list(label="5+ Cut%",format="decimal",step=1),
         EarlyLateCount=list(label="Early/Late Golfers",format="whole",step=1),
         TotalEW=list(label="Exp Wins",format="decimal",step=0.1),
-        Win6Pct=list(label="All 6 Win %",format="decimal",step=0.1),
+        Win6Pct=if (identical(rv$sport, "MMA")) list(label="All 6 Win %",format="decimal",step=0.1) else list(label="All Win%",format="decimal",step=1),
         Win5PlusPct=list(label="5+ Win%",format="decimal",step=1)
       )
       sliders <- Filter(Negate(is.null), lapply(range_cols, function(col) {
