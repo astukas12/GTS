@@ -965,6 +965,8 @@ run_cfb_simulation <- function(input_data, n_sims = 10000,
   cal <- do.call(cfb_calibrate, c(list(P, target, mkt), floors))
   if (svc && identical(pf, "option")) {   # 70% uniform over the service-vs-service games + 30% the calibrated option pool
     is_s <- P$fteam %in% CFB_OPTION_TEAMS & P$dteam %in% CFB_OPTION_TEAMS
+    # a game whose play-by-play carries no touchdown flag at all (the three 2013 service games) deals zero TDs: leave it out
+    is_s <- is_s & P$game_id %in% EV$game_id[EV$td %in% 1L]
     wm <- CFB_SVC_BLEND * is_s / sum(is_s) + (1 - CFB_SVC_BLEND) * cal$w / sum(cal$w); cal$w <- wm
     cal$ess <- cfb_ess(wm); cal$total <- sum(P$pts_sum * wm); cal$margin <- sum(P$margin * wm)
     say(sprintf("service-vs-service blend %.0f/%.0f: %d service games, ESS %.1f, max game weight %.2f", 100 * CFB_SVC_BLEND, 100 * (1 - CFB_SVC_BLEND), sum(is_s), cal$ess, max(wm)), 0.03)
@@ -979,13 +981,14 @@ run_cfb_simulation <- function(input_data, n_sims = 10000,
       w0 <- wm[ok] / sum(wm[ok]); ps <- P$pts_sum[ok]; mg <- P$margin[ok]   # margin is held where the service weights put it
       tt <- if (is.finite(mkt$total %||% NA_real_)) min(max(mkt$total, min(ps) + 3), max(ps) - 3) else sum(w0 * ps)   # game total: the sheet's line (12 Dec 2026)
       am <- abs(mg)
-      X <- cbind(fy[ok] - tf, dy[ok] - td, ps - tt, mg - sum(w0 * mg), am - sum(w0 * am)) / 100
+      tg <- if (is.finite(mkt$margin %||% NA_real_)) mkt$margin else sum(w0 * mg)   # favourite's margin: the sheet's spread
+      X <- cbind(fy[ok] - tf, dy[ok] - td, ps - tt, 100 * sign(mg - tg), am - sum(w0 * am)) / 100
       dual <- function(l) { z <- as.vector(X %*% l); m <- max(z); m + log(sum(w0 * exp(z - m))) }
       grad <- function(l) { z <- as.vector(X %*% l); ww <- w0 * exp(z - max(z)); ww <- ww / sum(ww); as.vector(crossprod(X, ww)) }
       o <- stats::optim(rep(0, 5), dual, grad, method = "BFGS", control = list(reltol = 1e-12, maxit = 200))
       ww <- w0 * exp(as.vector(X %*% o$par) - max(as.vector(X %*% o$par))); ww <- ww / sum(ww)
       got <- c(sum(ww * fy[ok]), sum(ww * dy[ok])); wn <- numeric(length(wm)); wn[ok] <- ww
-      got_tm <- c(sum(ww * ps), sum(ww * mg), sum(ww * am)) - c(tt, sum(w0 * mg), sum(w0 * am))
+      got_tm <- c(sum(ww * ps), 100 * sum(ww * sign(mg - tg)) + tg, sum(ww * am)) - c(tt, tg, sum(w0 * am))
       if (all(abs(got - c(tf, td)) < 2) && all(abs(got_tm) < 0.3) && cfb_ess(wn) >= 12) {
         cal$w <- wn; cal$ess <- cfb_ess(wn); cal$total <- sum(P$pts_sum * wn); cal$margin <- sum(P$margin * wn)
         say(sprintf("service pass-level rake: fav %.0f -> %.0f, dog %.0f -> %.0f yds (lines %.0f / %.0f): ESS %.1f, max game weight %.2f, total %.1f -> %.1f",
