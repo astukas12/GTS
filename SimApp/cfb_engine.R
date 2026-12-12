@@ -976,19 +976,20 @@ run_cfb_simulation <- function(input_data, n_sims = 10000,
     if (is.finite(mkt$fpass_yds %||% NA_real_) && is.finite(mkt$dpass_yds %||% NA_real_)) {
       fy <- P$fpyds; dy <- P$dpyds; ok <- is_s & is.finite(fy) & is.finite(dy)
       tf <- min(max(mkt$fpass_yds, min(fy[ok]) + 5), max(fy[ok]) - 5); td <- min(max(mkt$dpass_yds, min(dy[ok]) + 5), max(dy[ok]) - 5)
-      w0 <- wm[ok] / sum(wm[ok]); ps <- P$pts_sum[ok]; mg <- P$margin[ok]   # game total and margin are held where the service weights put them
+      w0 <- wm[ok] / sum(wm[ok]); ps <- P$pts_sum[ok]; mg <- P$margin[ok]   # margin is held where the service weights put it
+      tt <- if (is.finite(mkt$total %||% NA_real_)) min(max(mkt$total, min(ps) + 3), max(ps) - 3) else sum(w0 * ps)   # game total: the sheet's line (12 Dec 2026)
       am <- abs(mg)
-      X <- cbind(fy[ok] - tf, dy[ok] - td, ps - sum(w0 * ps), mg - sum(w0 * mg), am - sum(w0 * am)) / 100
+      X <- cbind(fy[ok] - tf, dy[ok] - td, ps - tt, mg - sum(w0 * mg), am - sum(w0 * am)) / 100
       dual <- function(l) { z <- as.vector(X %*% l); m <- max(z); m + log(sum(w0 * exp(z - m))) }
       grad <- function(l) { z <- as.vector(X %*% l); ww <- w0 * exp(z - max(z)); ww <- ww / sum(ww); as.vector(crossprod(X, ww)) }
       o <- stats::optim(rep(0, 5), dual, grad, method = "BFGS", control = list(reltol = 1e-12, maxit = 200))
       ww <- w0 * exp(as.vector(X %*% o$par) - max(as.vector(X %*% o$par))); ww <- ww / sum(ww)
       got <- c(sum(ww * fy[ok]), sum(ww * dy[ok])); wn <- numeric(length(wm)); wn[ok] <- ww
-      got_tm <- c(sum(ww * ps), sum(ww * mg), sum(ww * am)) - c(sum(w0 * ps), sum(w0 * mg), sum(w0 * am))
+      got_tm <- c(sum(ww * ps), sum(ww * mg), sum(ww * am)) - c(tt, sum(w0 * mg), sum(w0 * am))
       if (all(abs(got - c(tf, td)) < 2) && all(abs(got_tm) < 0.3) && cfb_ess(wn) >= 12) {
         cal$w <- wn; cal$ess <- cfb_ess(wn); cal$total <- sum(P$pts_sum * wn); cal$margin <- sum(P$margin * wn)
-        say(sprintf("service pass-level rake: fav %.0f -> %.0f, dog %.0f -> %.0f yds (lines %.0f / %.0f): ESS %.1f, max game weight %.2f",
-                    sum(w0 * fy[ok]), got[1], sum(w0 * dy[ok]), got[2], tf, td, cal$ess, max(wn)), 0.03)
+        say(sprintf("service pass-level rake: fav %.0f -> %.0f, dog %.0f -> %.0f yds (lines %.0f / %.0f): ESS %.1f, max game weight %.2f, total %.1f -> %.1f",
+                    sum(w0 * fy[ok]), got[1], sum(w0 * dy[ok]), got[2], tf, td, cal$ess, max(wn), sum(w0 * ps), cal$total), 0.03)
       } else say(sprintf("service pass-level rake NOT applied (got %.0f / %.0f for lines %.0f / %.0f, ESS %.1f): uniform service weights kept",
                          got[1], got[2], tf, td, cfb_ess(wn)), 0.03)
     }
