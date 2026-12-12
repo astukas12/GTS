@@ -968,6 +968,30 @@ run_cfb_simulation <- function(input_data, n_sims = 10000,
     wm <- CFB_SVC_BLEND * is_s / sum(is_s) + (1 - CFB_SVC_BLEND) * cal$w / sum(cal$w); cal$w <- wm
     cal$ess <- cfb_ess(wm); cal$total <- sum(P$pts_sum * wm); cal$margin <- sum(P$margin * wm)
     say(sprintf("service-vs-service blend %.0f/%.0f: %d service games, ESS %.1f, max game weight %.2f", 100 * CFB_SVC_BLEND, 100 * (1 - CFB_SVC_BLEND), sum(is_s), cal$ess, max(wm)), 0.03)
+    # PASS-LEVEL RAKE (12 Dec 2026). The uniform service weights ignore the sheet's pass-yard lines (the kernel that used them is
+    # replaced above), and the 39 games carry Air Force's passing (~140 yds a game) on one side of 26 of them, so a team that
+    # passes 60 yds a game was dealt ~105. When the game tab carries BOTH pass lines (fav_pass_yds / dog_pass_yds), tilt the
+    # service weights, w ~ w0 * exp(a * fpyds + b * dpyds) (minimum change from the weights above), until the weighted mean
+    # fav / dog pass yards equal the lines. No lines: nothing changes.
+    if (is.finite(mkt$fpass_yds %||% NA_real_) && is.finite(mkt$dpass_yds %||% NA_real_)) {
+      fy <- P$fpyds; dy <- P$dpyds; ok <- is_s & is.finite(fy) & is.finite(dy)
+      tf <- min(max(mkt$fpass_yds, min(fy[ok]) + 5), max(fy[ok]) - 5); td <- min(max(mkt$dpass_yds, min(dy[ok]) + 5), max(dy[ok]) - 5)
+      w0 <- wm[ok] / sum(wm[ok]); ps <- P$pts_sum[ok]; mg <- P$margin[ok]   # game total and margin are held where the service weights put them
+      am <- abs(mg)
+      X <- cbind(fy[ok] - tf, dy[ok] - td, ps - sum(w0 * ps), mg - sum(w0 * mg), am - sum(w0 * am)) / 100
+      dual <- function(l) { z <- as.vector(X %*% l); m <- max(z); m + log(sum(w0 * exp(z - m))) }
+      grad <- function(l) { z <- as.vector(X %*% l); ww <- w0 * exp(z - max(z)); ww <- ww / sum(ww); as.vector(crossprod(X, ww)) }
+      o <- stats::optim(rep(0, 5), dual, grad, method = "BFGS", control = list(reltol = 1e-12, maxit = 200))
+      ww <- w0 * exp(as.vector(X %*% o$par) - max(as.vector(X %*% o$par))); ww <- ww / sum(ww)
+      got <- c(sum(ww * fy[ok]), sum(ww * dy[ok])); wn <- numeric(length(wm)); wn[ok] <- ww
+      got_tm <- c(sum(ww * ps), sum(ww * mg), sum(ww * am)) - c(sum(w0 * ps), sum(w0 * mg), sum(w0 * am))
+      if (all(abs(got - c(tf, td)) < 2) && all(abs(got_tm) < 0.3) && cfb_ess(wn) >= 12) {
+        cal$w <- wn; cal$ess <- cfb_ess(wn); cal$total <- sum(P$pts_sum * wn); cal$margin <- sum(P$margin * wn)
+        say(sprintf("service pass-level rake: fav %.0f -> %.0f, dog %.0f -> %.0f yds (lines %.0f / %.0f): ESS %.1f, max game weight %.2f",
+                    sum(w0 * fy[ok]), got[1], sum(w0 * dy[ok]), got[2], tf, td, cal$ess, max(wn)), 0.03)
+      } else say(sprintf("service pass-level rake NOT applied (got %.0f / %.0f for lines %.0f / %.0f, ESS %.1f): uniform service weights kept",
+                         got[1], got[2], tf, td, cfb_ess(wn)), 0.03)
+    }
   }
   say(sprintf("pool calibrated: ESS %.0f, total %.1f, margin %.1f, pys f %.2f/%.2f d %.2f/%.2f%s%s",
               cal$ess, cal$total, cal$margin,
