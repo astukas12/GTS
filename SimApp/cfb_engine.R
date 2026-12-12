@@ -93,6 +93,11 @@ CFB_LVL_W     <- 0.6
 CFB_LVL_BW    <- 1.6
 # pool team names (CFBD spelling) that game-tab pool_filter = "option" keeps
 CFB_OPTION_TEAMS <- c("Air Force", "Army", "Navy")
+# SERVICE-vs-SERVICE GAMES (Andrew, 12 Dec 2026, Army-Navy): when both teams are academies the pool is the 39 service-vs-service
+# games 2013-25 (pool rows flagged `svx` = the 30 added 2013-22 games, built from db/history play-by-play), blended 70/30 with the
+# calibrated option pool. Every other game keeps exactly the pool it had: `svx` rows are dropped from it.
+CFB_SVC_CODES <- c("AF", "ARMY", "NAVY")
+CFB_SVC_BLEND <- 1.00   # 100% service-vs-service (Andrew, 12 Dec 2026)
 # pool_filter = "option_fav" (Andrew, 20 Nov 2026, UTEP@AF): only the pool games where an academy was the FAVOURITE by this many points or more.
 # A big-favourite academy (Air Force -21.5) is a different game from the all-academy / underdog academy games in the full option pool.
 CFB_OPTION_FAV_MARGIN <- 14
@@ -907,6 +912,8 @@ run_cfb_simulation <- function(input_data, n_sims = 10000,
   # Army, Navy or Air Force (~220 rows, 2019-25). The kernel still weights
   # within them, so rows with the academy on the wrong side of the spread
   # fall away on the style dims. Blank / absent = the full pool, as before.
+  svc <- isTRUE(all(c(fav, dog) %in% CFB_SVC_CODES)) && length(dog) == 1
+  if ("svx" %in% names(P) && !svc) P <- P[!(svx %in% TRUE)]
   pf <- if ("pool_filter" %in% names(G)) tolower(trimws(as.character(G$pool_filter[1]))) else NA_character_
   floors <- list()
   if (pf %in% c("option", "option_fav")) {
@@ -956,6 +963,12 @@ run_cfb_simulation <- function(input_data, n_sims = 10000,
   mkt <- list(total = G$total[1], margin = G$spread[1],
               fpass_yds = gnum("fav_pass_yds"), dpass_yds = gnum("dog_pass_yds"))
   cal <- do.call(cfb_calibrate, c(list(P, target, mkt), floors))
+  if (svc && identical(pf, "option")) {   # 70% uniform over the service-vs-service games + 30% the calibrated option pool
+    is_s <- P$fteam %in% CFB_OPTION_TEAMS & P$dteam %in% CFB_OPTION_TEAMS
+    wm <- CFB_SVC_BLEND * is_s / sum(is_s) + (1 - CFB_SVC_BLEND) * cal$w / sum(cal$w); cal$w <- wm
+    cal$ess <- cfb_ess(wm); cal$total <- sum(P$pts_sum * wm); cal$margin <- sum(P$margin * wm)
+    say(sprintf("service-vs-service blend %.0f/%.0f: %d service games, ESS %.1f, max game weight %.2f", 100 * CFB_SVC_BLEND, 100 * (1 - CFB_SVC_BLEND), sum(is_s), cal$ess, max(wm)), 0.03)
+  }
   say(sprintf("pool calibrated: ESS %.0f, total %.1f, margin %.1f, pys f %.2f/%.2f d %.2f/%.2f%s%s",
               cal$ess, cal$total, cal$margin,
               cal$style_got[["fO_pys"]], cal$style_ask[["fO_pys"]],
