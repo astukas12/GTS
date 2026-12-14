@@ -25,7 +25,7 @@ source("mma_selection.R")    # MMA classic pool: top N by P99 ceiling (20 Nov 20
 # Never re-source inside reactive observers — re-sourcing re-executes all
 # top-level code on every upload/sim run.
 local({
-  engines <- c("nascar", "mma", "tennis", "golf", "f1", "nfl", "nfl_preseason",
+  engines <- c("nascar", "mma", "tennis", "golf", "f1", "nfl", "nfl2h", "nfl_preseason",
                  "cbb", "nba", "soccer", "cfb", "presidents_cup", "nhl")
   for (e in engines) {
     f <- paste0(e, "_engine.R")
@@ -107,6 +107,7 @@ load_sport_input <- function(file_path, sport, config, slate = NULL, game = NULL
     CFB  = read_cfb_input,
     CFB_CLASSIC = read_cfb_input,
     NFL  = read_nfl_input,
+    NFL_2H = read_nfl2h_input,
     NFL_CLASSIC = read_nfl_input,
     PRESIDENTS_CUP = read_presidents_cup_input,
     NHL  = read_nhl_input
@@ -146,6 +147,7 @@ sport_icon_name <- function(sport) {
          GOLF   = "golf-ball",
          F1     = "car",
          NFL    = "football-ball",
+         NFL_2H = "football-ball",
          CBB    = "basketball-ball",
          NBA    = "basketball-ball",
          SOCCER = "futbol",
@@ -3308,7 +3310,7 @@ server <- function(input, output, session) {
       # a separate SD platform. When the sheet carries captain-slot ownership
       # (cptown -> CPTOwn on DK, mvpown -> MVPOwn on FD) give it the same split
       # CPT/flex ownership view CFB and NBA-SD get; otherwise the flat view.
-      is_nfl_sd  <- isTRUE(rv$sport == "NFL") &&
+      is_nfl_sd  <- isTRUE(rv$sport %in% c("NFL", "NFL_2H")) &&
                     length(grep("^Captain$|^MVP$", names(filtered), value = TRUE)) > 0
       cptown_col  <- if (platform == "FD") "MVPOwn" else "CPTOwn"
       flexown_col <- if (platform == "FD") "FDOwn"  else "DKOwn"
@@ -3594,7 +3596,7 @@ server <- function(input, output, session) {
   # stack, OR); click the x to EXCLUDE it. Hidden on every non-showdown slate.
 
   teamsplit_ctx <- function(lp) {
-    if (!isTRUE(rv$sport == "NFL")) return(NULL)
+    if (!isTRUE(rv$sport %in% c("NFL", "NFL_2H"))) return(NULL)
     md <- rv$sim_metadata
     if (is.null(md) || !"Team" %in% names(md)) return(NULL)
     opt <- rv[[paste0(lp, "_optimal_lineups")]]
@@ -3883,7 +3885,7 @@ server <- function(input, output, session) {
       is_cfb <- isTRUE(rv$sport == "CFB")
       # NFL showdown: captain (DK) / MVP (FD) mode on the DK/FD platform. Split
       # ownership when the sheet carries cptown / mvpown -- see make_filtered_exposure.
-      is_nfl_sd  <- isTRUE(rv$sport == "NFL") &&
+      is_nfl_sd  <- isTRUE(rv$sport %in% c("NFL", "NFL_2H")) &&
                     length(grep("^Captain$|^MVP$", names(port), value = TRUE)) > 0
       cptown_col  <- if (platform == "FD") "MVPOwn" else "CPTOwn"
       flexown_col <- if (platform == "FD") "FDOwn"  else "DKOwn"
