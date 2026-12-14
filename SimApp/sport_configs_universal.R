@@ -552,6 +552,80 @@ SPORT_CONFIGS <- list(
   
   
   # ==========================================================================
+  # NFL 2H -- DK In-Game Showdown H2 (second half + OT only). Its own sport and
+  # engine (nfl2h_engine.R); the sheet is built at halftime. Captain 1.5x.
+  # ==========================================================================
+  NFL_2H = list(
+    sport_name         = "NFL_2H",
+    sport_display_name = "NFL 2H",
+    player_label       = "Player",
+    player_label_plural = "Players",
+    detection = list(
+      custom_detect = function(sheets, file_path = NULL) all(c("h2_game", "h2_players", "h2_analogs") %in% sheets),
+      required_sheets    = NULL,
+      required_columns   = NULL,
+      min_sheet_matches  = 0,
+      min_column_matches = 0
+    ),
+    platforms    = c("DK"),
+    roster_sizes = list(DK = 6),
+    salary_caps  = list(DK = 50000),
+    optimization_modes = list(DK = "enum_captain"),
+    max_lineups        = 5000,
+    enum_salary_floor_frac = 0.90,
+    enum_win_pct           = 0.01,
+    enum_keep              = 5000L,
+    default_n_sims         = 25000L,
+    # the 1,000 past games repeat beyond this, so the pool is ranked on 8k sims (all 25k still score it)
+    enum_sims_max          = 8000L,
+    showdown_config = list(
+      DK = list(enabled = TRUE, captain_multiplier = 1.5, captain_salary_multiplier = 1.5, mode = "captain")
+    ),
+    standard_metrics = c("WinRate", "Top1Rate", "Top5Rate", "Top10Rate", "Top20Rate"),
+    custom_metrics = list(
+      list(name = "TeamStack", source = "Team", calculation = "team_stack", label = "Team Stack")
+    ),
+    metadata_columns = list(
+      list(name = "Pos",    label = "Position", type = "text",    display = TRUE, filter = TRUE),
+      list(name = "Team",   label = "Team",     type = "text",    display = TRUE, filter = TRUE),
+      list(name = "DKProj", label = "2H Proj",  type = "numeric", display = TRUE, filter = FALSE),
+      list(name = "DKOwn",  label = "Flex Own %", type = "numeric", display = TRUE, filter = FALSE),
+      list(name = "CPTOwn", label = "CPT Own %",  type = "numeric", display = TRUE, filter = FALSE)
+    ),
+    portfolio_filters = list(
+      rate_minimums = list(
+        list(name = "Win",   label = "Win",    step = 0.1),
+        list(name = "Top1",  label = "Top 1",  step = 0.1),
+        list(name = "Top5",  label = "Top 5",  step = 0.1),
+        list(name = "Top10", label = "Top 10", step = 0.1),
+        list(name = "Top20", label = "Top 20", step = 0.1)
+      ),
+      range_filters = list()
+    ),
+    platform_columns = list(
+      DK = list(salary = "DKSalary", id = "DKID", cpt_id = "DKCID",
+                ownership = "DKOwn", cpt_ownership = "CPTOwn",
+                score = "DKScore", cpt_multiplier = 1.5)
+    ),
+    download_formats = list(DK = "{Name} ({DKID})", DK_CPT = "{Name} ({DKCID})"),
+    input_file = list(
+      type            = "excel",
+      load_all_sheets = FALSE,
+      required_sheets = NULL,
+      player_sheet    = NULL,
+      required_columns = list(base = c("player"))
+    ),
+    simulation = list(
+      function_name = "run_nfl2h_simulation",
+      output_format = list(
+        sim_results = c("SimID", "Player", "Team", "DKScore", "FDScore"),
+        metadata    = c("Player", "Team", "Pos", "DKID", "DKSalary")
+      )
+    )
+  )
+  ,
+
+  # ==========================================================================
   # NFL (showdown -- one game)
   # --------------------------------------------------------------------------
   # Rebuilt on the CFB core (BUILD QUEUE part 11b, 8 Sep 2026). The old
