@@ -15,6 +15,17 @@
 # the way they did in real games.
 # =============================================================================
 
+# Sim Results table for NFL 2H: what happened in the first half, then the second-half projection and range.
+nfl2h_projection_table <- function(sim, meta, score_col = "DKScore") {
+  r <- sim[, .(p = mean(get(score_col)), lo = quantile(get(score_col), 0.1, names = FALSE),
+               md = median(get(score_col)), hi = quantile(get(score_col), 0.9, names = FALSE)), by = Player]
+  x <- merge(meta[, .(Player, Team, Pos, Salary = DKSalary, H1Pts, H1Tgt, H1Car, PregameFull)], r, by = "Player")
+  data.table::setorder(x, -p)
+  x[, .(Player, Team, Pos, Salary, "1H Pts" = round(H1Pts, 1), "1H Tgt" = H1Tgt, "1H Car" = H1Car,
+        "2H Proj" = round(p, 1), "2H P10" = round(lo, 1), "2H Median" = round(md, 1), "2H P90" = round(hi, 1),
+        "Pregame (full game)" = round(PregameFull, 1))]
+}
+
 read_nfl2h_input <- function(file_path) {
   rd <- function(s) data.table::as.data.table(readxl::read_excel(file_path, sheet = s))
   list(game = rd("h2_game"), players = rd("h2_players"), analogs = rd("h2_analogs"))
@@ -58,6 +69,9 @@ run_nfl2h_simulation <- function(input_data, n_sims = 25000, config = NULL, prog
                 DKSalary = as.numeric(salary_util), DKID = as.character(dk_id_util), DKCID = as.character(dk_id_cpt),
                 DKOwn = as.numeric(dkown), CPTOwn = as.numeric(cptown), DKProj = round(as.numeric(proj), 2),
                 FDSalary = NA_real_, FDID = NA_character_)]
+  # first-half actuals and the pre-game full-game number, for the Sim Results screen
+  has <- function(cc) if (cc %in% names(P)) as.numeric(P[[cc]]) else rep(NA_real_, n)
+  meta[, `:=`(H1Pts = has("h1_dk"), H1Tgt = has("h1_tgt"), H1Car = has("h1_car"), PregameFull = has("pre_proj"))]
   sim_results <- data.table::data.table(SimID = rep(seq_len(n_sims), n), Player = rep(meta$Player, each = n_sims),
                                         Team = rep(meta$Team, each = n_sims), DKScore = as.vector(S), FDScore = 0,
                                         DKSalary = rep(meta$DKSalary, each = n_sims), DKID = rep(meta$DKID, each = n_sims), DKOwn = 0)

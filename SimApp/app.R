@@ -4501,6 +4501,7 @@ server <- function(input, output, session) {
     }
     
     if (!score_col %in% names(sim)) return(NULL)
+    if (identical(rv$sport, "NFL_2H")) return(nfl2h_projection_table(sim, meta, score_col))
     
     # Compute stats once — this is the expensive step at 50k sims. `GTS` is our
     # own simulated mean (was labelled "Avg"); it sits beside ETR so the two
@@ -4817,6 +4818,14 @@ server <- function(input, output, session) {
     platform <- proj_view()$platform
     proj <- copy(proj_display())
     req(proj)
+    if (identical(rv$sport, "NFL_2H")) {
+      return(datatable(proj, filter = "none", rownames = FALSE, class = "stripe hover compact",
+                       options = list(dom = "t", paging = FALSE, scrollX = TRUE, scrollY = "420px",
+                                      order = list(list(which(names(proj) == "2H Proj") - 1, "desc")),
+                                      columnDefs = list(list(className = "dt-right", targets = 3:(ncol(proj) - 1))))) %>%
+               formatCurrency("Salary", "$", digits = 0) %>%
+               formatRound(c("1H Pts", "2H Proj", "2H P10", "2H Median", "2H P90", "Pregame (full game)"), 1))
+    }
     
     # Display column order: Player, Salary, Own, [sport meta], ETR, GTS, Median, P90, P75, P20
     # ETR is placed immediately before the GTS stat block so our projection and
@@ -4882,6 +4891,7 @@ server <- function(input, output, session) {
     content = function(file) {
       proj <- copy(proj_display())          # follows the on-screen filter pills
       req(proj)
+      if (identical(rv$sport, "NFL_2H")) return(fwrite(proj, file))
       # Download order: ETR, GTS, Median, P20, P75, P90
       base_cols  <- intersect(c("Player","Salary","Own"), names(proj))
       dl_stats   <- intersect(c("GTS","Median","P20","P75","P90"), names(proj))
