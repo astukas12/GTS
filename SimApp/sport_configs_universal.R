@@ -576,8 +576,9 @@ SPORT_CONFIGS <- list(
     enum_win_pct           = 0.01,
     enum_keep              = 5000L,
     default_n_sims         = 25000L,
-    # the 1,000 past games repeat beyond this, so the pool is ranked on 8k sims (all 25k still score it)
-    enum_sims_max          = 8000L,
+    # speed (halftime): the pool is ranked on 2k sims (same top-20 quality as 8k on a real slate, 20 s not 85); all 25k still score it
+    enum_sims_max          = 2000L,
+    cash_games             = list(enabled = FALSE),
     showdown_config = list(
       DK = list(enabled = TRUE, captain_multiplier = 1.5, captain_salary_multiplier = 1.5, mode = "captain")
     ),
