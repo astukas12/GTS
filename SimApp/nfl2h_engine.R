@@ -28,7 +28,30 @@ nfl2h_projection_table <- function(sim, meta, score_col = "DKScore") {
 
 read_nfl2h_input <- function(file_path) {
   rd <- function(s) data.table::as.data.table(readxl::read_excel(file_path, sheet = s))
-  list(game = rd("h2_game"), players = rd("h2_players"), analogs = rd("h2_analogs"))
+  x <- list(game = rd("h2_game"), players = rd("h2_players"), analogs = rd("h2_analogs"))
+  # sheets built for the full-game engine also carry its input (second-half shares, halftime state, 2H line)
+  if (all(c("h2e_game", "h2e_team", "h2e_players") %in% readxl::excel_sheets(file_path)))
+    x$engine <- list(game = rd("h2e_game"), team = rd("h2e_team"), players = rd("h2e_players"), projections = NULL, engine_data_dir = NULL)
+  x
+}
+
+# The full-game engine run on second halves: every sim deals its own carries, catches and touchdowns from a drawn
+# past second half (pool in nfl_data_2h/, matched on the 2H line and the halftime state). Returns sims x players.
+nfl2h_engine_matrix <- function(engine_input, P, n_sims, progress_callback = NULL, seed = NULL) {
+  dir <- getOption("nfl2h.data_dir", "nfl_data_2h")
+  if (!dir.exists(dir)) stop("NFL 2H: second-half data folder not found: ", dir)
+  old <- options(nfl.data_dir = dir, nfl.db_dir = dir); on.exit(options(old), add = TRUE)
+  r <- run_nfl_simulation(engine_input, n_sims, progress_callback = progress_callback, seed = seed)
+  W <- data.table::dcast(r$sim_results, SimID ~ Player, value.var = "DKScore", fun.aggregate = sum)
+  S <- matrix(0, n_sims, nrow(P), dimnames = list(NULL, P$player))
+  hit <- intersect(P$player, names(W))
+  S[, hit] <- as.matrix(W[, hit, with = FALSE])
+  # the defence can be listed under a different name than the engine's team code
+  for (i in which(P$pos == "DST" & !P$player %in% hit)) {
+    nm <- r$metadata$Player[r$metadata$Pos == "DST" & r$metadata$Team == P$team[i]]
+    if (length(nm) == 1 && nm %in% names(W)) S[, i] <- W[[nm]]
+  }
+  S
 }
 
 run_nfl2h_simulation <- function(input_data, n_sims = 25000, config = NULL, progress_callback = NULL, seed = NULL) {
@@ -46,8 +69,13 @@ run_nfl2h_simulation <- function(input_data, n_sims = 25000, config = NULL, prog
   for (cc in c("dkown", "cptown")) if (!cc %in% names(P)) P[, (cc) := 0]
   away <- g$away[1]
 
-  say("drawing second halves", 0.2)
   n <- nrow(P)
+  if (!is.null(input_data$engine)) {
+    S <- nfl2h_engine_matrix(input_data$engine, P, n_sims, progress_callback, seed)
+    if (any(colSums(S != 0) == 0 & P$proj > 1))
+      stop("NFL 2H: the engine gave no scores to ", paste(P$player[colSums(S != 0) == 0 & P$proj > 1], collapse = ", "))
+  } else {
+  say("drawing second halves", 0.2)
   idx <- sample.int(nrow(A), n_sims, replace = TRUE)
   S <- matrix(0, n_sims, n)
   cols <- paste(ifelse(P$team == away, "away", "home"), P$role, sep = "_")
@@ -66,12 +94,13 @@ run_nfl2h_simulation <- function(input_data, n_sims = 25000, config = NULL, prog
   # (+-15%, mean unchanged) makes each sim its own game, as in the full-game engine, and keeps the correlations.
   skill <- which(P$pos != "DST")
   S[, skill] <- S[, skill] * exp(matrix(rnorm(n_sims * length(skill), -0.15^2 / 2, 0.15), n_sims))
+  }
   S <- round(S, 2)
 
   say("summaries", 0.9)
   meta <- P[, .(Player = player, Team = team, Pos = pos,
                 DKSalary = as.numeric(salary_util), DKID = as.character(dk_id_util), DKCID = as.character(dk_id_cpt),
-                DKOwn = as.numeric(dkown), CPTOwn = as.numeric(cptown), DKProj = round(as.numeric(proj), 2),
+                DKOwn = as.numeric(dkown), CPTOwn = as.numeric(cptown), DKProj = round(if (is.null(input_data$engine)) as.numeric(proj) else colMeans(S), 2),
                 FDSalary = NA_real_, FDID = NA_character_)]
   # first-half actuals and the pre-game full-game number, for the Sim Results screen
   has <- function(cc) if (cc %in% names(P)) as.numeric(P[[cc]]) else rep(NA_real_, n)
