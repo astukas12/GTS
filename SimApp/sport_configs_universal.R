@@ -572,12 +572,13 @@ SPORT_CONFIGS <- list(
     salary_caps  = list(DK = 50000),
     optimization_modes = list(DK = "enum_captain"),
     max_lineups        = 5000,
-    enum_salary_floor_frac = 0.90,
+    # same first cut as full-game NFL showdown (97% of the cap), then 5,000 scored against each other on all 25k sims
+    enum_salary_floor_frac = 0.97,
     enum_win_pct           = 0.01,
     enum_keep              = 5000L,
     default_n_sims         = 25000L,
-    # speed (halftime): the pool is ranked on 2k sims (same top-20 quality as 8k on a real slate, 20 s not 85); all 25k still score it
-    enum_sims_max          = 2000L,
+    # speed (halftime): the pool is ranked on 4k sims (about 1 min; all 25k take 4+ min); Win% / Top% still use all 25k
+    enum_sims_max          = 4000L,
     cash_games             = list(enabled = FALSE),
     showdown_config = list(
       DK = list(enabled = TRUE, captain_multiplier = 1.5, captain_salary_multiplier = 1.5, mode = "captain")
