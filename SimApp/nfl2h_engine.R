@@ -62,6 +62,10 @@ run_nfl2h_simulation <- function(input_data, n_sims = 25000, config = NULL, prog
     S[, i] <- if (P$pos[i] == "DST") pmax(P$proj[i] + v - mean(r), -4) else v / max(mean(r), 0.05) * P$proj[i]
     if (i %% 8 == 0) say("drawing second halves", 0.2 + 0.6 * i / n)
   }
+  # Past games repeat across 25k sims, so the same few lineups would win every repeat. A small per-player wobble
+  # (+-15%, mean unchanged) makes each sim its own game, as in the full-game engine, and keeps the correlations.
+  skill <- which(P$pos != "DST")
+  S[, skill] <- S[, skill] * exp(matrix(rnorm(n_sims * length(skill), -0.15^2 / 2, 0.15), n_sims))
   S <- round(S, 2)
 
   say("summaries", 0.9)
