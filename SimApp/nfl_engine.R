@@ -171,6 +171,7 @@ NFL_POOL_W_CMP     <- c(1.2, 1.2)
 # (PIT 27 -> 24.5 took CLE 26.9 -> 28.7); asking both low on a low total can stall.
 # The balanced matcher builds its own asks and ignores these dims.
 NFL_POOL_W_CAR     <- 1.2
+NFL_POOL_W_H1      <- c(1.5, 0.7)   # 2H pool only: halftime margin, first-half points
 NFL_ESS_FLOOR      <- 150
 NFL_ESS_HARDFLOOR  <- 60
 
@@ -280,11 +281,12 @@ nfl_dst_pa_tier <- function(pa) {
 
 # DST fantasy points. Sack +1, INT +2, fumble recovery +2, TD (any) +6,
 # safety +2, blocked kick +2, plus the PA tier. Same on both sites.
-nfl_dst_score <- function(x) {
+nfl_dst_score <- function(x, half = FALSE) {
   g <- function(nm) { v <- x[[nm]]; if (is.null(v)) 0 else data.table::fifelse(is.na(v), 0, v) }
   g("def_sacks") * 1 + g("def_int") * 2 + g("def_fum_rec") * 2 +
     g("def_td") * 6 + g("def_safety") * 2 + g("def_block") * 2 +
-    nfl_dst_pa_tier(g("pa"))
+    # DK in-game showdown (2H) points-allowed tiers: 0 = 7, 1-6 = 4, 7-13 = 1, 14-20 = 0, 21-27 = -1, 28+ = -4
+    if (half) c(7, 4, 1, 0, -1, -4, -4)[findInterval(g("pa"), c(-Inf, 1, 7, 14, 21, 28, 35))] else nfl_dst_pa_tier(g("pa"))
 }
 
 # =============================================================================
@@ -434,6 +436,8 @@ nfl_pool_frame <- function(seasons = nfl_pool_seasons()) {
   Fs <- side(P[is_fav == TRUE],  "f")
   Ds <- side(P[is_fav == FALSE], "d")[, .SD, .SDcols = !c("season", "total", "absp", "neutral")]
   G  <- merge(Fs, Ds, by = "game_id")
+  # second-half pool only (the profiles carry the halftime state, favourite's view)
+  if ("h1_margin" %in% names(P)) G <- merge(G, P[is_fav == TRUE, .(game_id, h1marg = h1_margin, h1tot = h1_total)], by = "game_id")
   G[, `:=`(pts_sum = fpoints + dpoints, margin = fpoints - dpoints)]
   setnames(G, c("fpoints", "dpoints"), c("ptsF", "ptsD"))
   G[complete.cases(G[, ..NFL_POOL_DIMS])]
@@ -619,7 +623,7 @@ nfl_pool_weights_guarded <- function(G, target, market,
   }
   # carries ride the style tier: the first thing relaxed (absent dims are a no-op)
   style <- c("fO_pr", "fO_pys", "dO_pr", "dO_pys", "fcarries", "dcarries")
-  mkt   <- c("total", "absp", "fpass_yds", "dpass_yds", "fcmp", "dcmp")
+  mkt   <- c("total", "absp", "fpass_yds", "dpass_yds", "fcmp", "dcmp", "h1marg", "h1tot")   # h1*: 2H pool only
 
   # is_tail: is the ASK itself far in the pool's own total/absp distribution,
   # independent of style? z-score against the pool's real mean/sd on each dim
@@ -1576,7 +1580,7 @@ nfl_reslice_for_lineups <- function(sim_results, sim_metadata, file_path, menu_r
 # fgp xp rettd fum  and, for the DST row, def_sacks def_int def_fum_rec def_td
 # def_block def_safety pa (is_dst == TRUE). Returns a numeric vector.
 # =============================================================================
-nfl_score_lines <- function(A, platform = c("DK", "FD")) {
+nfl_score_lines <- function(A, platform = c("DK", "FD"), half = FALSE) {
   platform <- match.arg(platform)
   s  <- NFL_SCORE[[platform]]
   is_dst <- if ("is_dst" %in% names(A)) A$is_dst %in% TRUE else rep(FALSE, nrow(A))
@@ -1584,11 +1588,11 @@ nfl_score_lines <- function(A, platform = c("DK", "FD")) {
     rec * s$rec + ryds * s$rec_yd + rtd * s$rec_td +
     cyds * s$rush_yd + ctd * s$rush_td +
     pyds * s$pass_yd + ptd * s$pass_td + pint * s$interception +
-    data.table::fifelse(ryds >= 100, s$rec_100, 0) +
-    data.table::fifelse(cyds >= 100, s$rush_100, 0) +
-    data.table::fifelse(pyds >= 300, s$pass_300, 0) +
+    data.table::fifelse(ryds >= (if (half) 50 else 100), s$rec_100, 0) +
+    data.table::fifelse(cyds >= (if (half) 50 else 100), s$rush_100, 0) +
+    data.table::fifelse(pyds >= (if (half) 150 else 300), s$pass_300, 0) +
     fgp + xp * s$xp + rettd * s$return_td + fum * s$fumble_lost)
-  dst <- nfl_dst_score(A)
+  dst <- nfl_dst_score(A, half)
   data.table::fifelse(is_dst, dst, off)
 }
 
@@ -1703,6 +1707,15 @@ run_nfl_simulation <- function(input_data, n_sims = 10000, config = NULL,
     }
   }
 
+  # SECOND HALF: the data dir is a 2H pool and the game tab carries the halftime state and the 2H line. The pool is
+  # matched on the halftime margin and first-half points as well, and delivers the 2H total and (signed) margin.
+  if ("h1_margin_home" %in% names(G) && "h1marg" %in% names(Gp)) {
+    sgn <- if (identical(fav, home)) 1 else -1
+    target$h1marg <- sgn * as.numeric(G$h1_margin_home[1]); target$h1tot <- as.numeric(G$h1_total[1])
+    market <- list(total = as.numeric(G$h2_total[1]), margin = sgn * as.numeric(G$h2_margin_home[1]))
+    dims <- c(dims, "h1marg", "h1tot"); weights <- c(weights, NFL_POOL_W_H1)
+  }
+
   # Team carries (NFL_POOL_W_CAR) -- opt-in per side from the sheet's game tab.
   car_t <- if ("car_target" %in% names(TT)) setNames(suppressWarnings(as.numeric(TT$car_target)), TT$team) else NULL
   car_f <- if (!is.null(car_t) && fav %in% names(car_t)) car_t[[fav]] else NA_real_
@@ -1716,8 +1729,15 @@ run_nfl_simulation <- function(input_data, n_sims = 10000, config = NULL,
     ("pool_mode" %in% names(G) && identical(tolower(trimws(as.character(G$pool_mode[1]))), "tilt"))
   r <- if (tilt_on) nfl_pool_tilt(Gp, target, market) else NULL
   if (is.null(r))
-  r <- nfl_pool_match(Gp, target, market, dims, weights, fav, dog,
-                      players = PL, rush_lines = attr(props, "rush"))
+  r <- tryCatch(nfl_pool_match(Gp, target, market, dims, weights, fav, dog,
+                               players = PL, rush_lines = attr(props, "rush")),
+    error = function(e) {
+      # 2H only: a halftime state with too few comparables falls back to matching on the 2H line alone
+      if (!"h1marg" %in% dims) stop(e)
+      say("2H pool: halftime state too rare, matching on the second-half line only", 0.06)
+      keep <- !dims %in% c("h1marg", "h1tot")
+      nfl_pool_match(Gp, target, market, dims[keep], weights[keep], fav, dog, players = PL, rush_lines = attr(props, "rush"))
+    })
   Gp <- r$Gp                                    # the balanced path adds RB YPC columns
   if (identical(r$matcher, "balanced"))
     say(sprintf("pool matcher: balanced (B4) -- base width %.1f, market miss %+.2f / %+.2f, RB YPC alpha %s, prop lines alpha %s",
@@ -1940,7 +1960,9 @@ run_nfl_simulation <- function(input_data, n_sims = 10000, config = NULL,
   say("scoring", 0.85)
   A <- rbindlist(out, use.names = TRUE, fill = TRUE)
   setnames(A, "sim", "SimID")
-  A[, DKScore := round(nfl_score_lines(A, "DK"), 3)]
+  # second-half contests pay the yardage bonuses at half the marks and use their own points-allowed tiers
+  h2_mode <- "h1_margin_home" %in% names(G) && "h1marg" %in% names(Gp)
+  A[, DKScore := round(nfl_score_lines(A, "DK", half = h2_mode), 3)]
   A[, FDScore := round(nfl_score_lines(A, "FD"), 3)]
 
   # ---- position + metadata --------------------------------------------------
