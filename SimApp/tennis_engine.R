@@ -101,6 +101,27 @@ run_tennis_engine <- function(input_data, n_sims, config, progress_callback = NU
   # WTA DF power 1.0 -> 0.8 (15 Sep): clean servers' no-DF rate 15% -> 13% of
   # sims (11% real); backtest/wta_df_power_check.R.
   SERVE_RESCORE_POWER <- data.table(Tour = c("ATP", "WTA"), b_ace = c(0.8, 1.0), b_df = c(0.8, 0.8))
+  # Flow matching + wider ace / DF powers (14 Dec 2026, Andrew). Each match pool
+  # is weighted by how close its two players' break and hold rates (24 months
+  # before that match; fw_* / fl_* in the database) are to this pair's (flow_brk /
+  # flow_hold in Player_Profiles), so the drawn scoreline and breaks fit these two
+  # players; aces and DFs are then rescored inside it as before, with separate
+  # powers above / below the tour average. 175 slates of 2026 (GTS/Tennis/
+  # backtest/FLOW_SHIFT.md). Old behaviour: options(gts.tennis_flow_off = TRUE);
+  # also automatic with a database that lacks the columns.
+  FLOW_H <- 1            # kernel width, in standard deviations
+  FLOW_MIN_EFF <- 50     # widen until this many matches effectively count
+  flow_on <- !isTRUE(getOption("gts.tennis_flow_off")) &&
+    all(c("fw_brk", "fw_hold", "fl_brk", "fl_hold") %in% names(historical_data)) &&
+    !is.null(player_profiles) && all(c("flow_brk", "flow_hold") %in% names(player_profiles))
+  if (flow_on) {
+    SERVE_RESCORE_POWER <- data.table(Tour = c("ATP", "WTA"), b_ace = c(1.08, 1.35), b_df = c(0.8, 1.3),
+                                      b_ace_lo = c(0.48, 0.6), b_df_lo = c(0.8, 0.75))
+    flow_sd <- c(brk  = sd(c(historical_data$fw_brk,  historical_data$fl_brk),  na.rm = TRUE),
+                 hold = sd(c(historical_data$fw_hold, historical_data$fl_hold), na.rm = TRUE))
+  } else SERVE_RESCORE_POWER[, `:=`(b_ace_lo = b_ace, b_df_lo = b_df)]
+  cat("Flow matching:", if (flow_on) "on" else "off", "\n")
+
   serve_rates <- historical_data[!is.na(w_ace) & !is.na(l_ace) & !is.na(w_df) & !is.na(l_df) &
                                    (w_games_won + l_games_won) > 0,
     .(rate_ace = sum(w_ace + l_ace) / (2 * sum(w_games_won + l_games_won)),
@@ -134,6 +155,14 @@ run_tennis_engine <- function(input_data, n_sims, config, progress_callback = NU
   }
   cat("\n")
   
+  # Break / hold indices for this slate's players (not found = tour average, 0)
+  if (flow_on) {
+    fm <- match_player_profiles(player_data$Name, player_data$Tour, player_profiles)
+    flow_players <- unique(data.table(Name = fm$Name,
+      brk  = fcoalesce(as.numeric(player_profiles$flow_brk[fm$prof_row]), 0),
+      hold = fcoalesce(as.numeric(player_profiles$flow_hold[fm$prof_row]), 0)), by = "Name")
+  }
+
   # --------------------------------------------------------------------------
   # PRE-COMPUTATION: 4 separate score pools per match
   # --------------------------------------------------------------------------
@@ -223,7 +252,7 @@ run_tennis_engine <- function(input_data, n_sims, config, progress_callback = NU
     # winner_is_fav: TRUE = historical winner was the favourite
     # When TRUE:  winner_prob_pct ~ fav_prob, loser_prob_pct ~ dog_prob
     # When FALSE: winner_prob_pct ~ dog_prob, loser_prob_pct ~ fav_prob
-    get_pool <- function(winner_is_fav, straight_sets) {
+    get_pool <- function(winner_is_fav, straight_sets, win_name, lose_name) {
       pool <- historical_data[
         tour            == p1$Tour    &
           surface         == p1$Surface &
@@ -255,6 +284,22 @@ run_tennis_engine <- function(input_data, n_sims, config, progress_callback = NU
       # favoured older rows by file order. Uniform was better on every held-out
       # measure in the W3 backtest (GTS/Tennis/backtest/FINDINGS.md).
       pool[, sample_weight := 1]
+      if (flow_on && nrow(pool) > 1) {
+        a <- flow_players[Name == win_name]; b <- flow_players[Name == lose_name]
+        if (nrow(a) == 1 && nrow(b) == 1) {
+          d2 <- ((fcoalesce(pool$fw_brk, 0)  - a$brk)  / flow_sd[["brk"]])^2 +
+                ((fcoalesce(pool$fl_brk, 0)  - b$brk)  / flow_sd[["brk"]])^2 +
+                ((fcoalesce(pool$fw_hold, 0) - a$hold) / flow_sd[["hold"]])^2 +
+                ((fcoalesce(pool$fl_hold, 0) - b$hold) / flow_sd[["hold"]])^2
+          h <- FLOW_H
+          repeat {
+            w <- exp(-(d2 - min(d2)) / (2 * h^2))
+            if (sum(w)^2 / sum(w^2) >= min(FLOW_MIN_EFF, nrow(pool))) break
+            h <- h * 1.3
+          }
+          pool[, sample_weight := w]
+        }
+      }
       pool
     }
     
@@ -264,10 +309,10 @@ run_tennis_engine <- function(input_data, n_sims, config, progress_callback = NU
     #   Bucket 3 (P2_SS):  P2 wins SS  -> winner_is_fav = !p1_is_fav
     #   Bucket 4 (P2_NSS): P2 wins NSS -> winner_is_fav = !p1_is_fav
     pools <- list(
-      p1_ss  = get_pool(winner_is_fav = p1_is_fav,  straight_sets = TRUE),
-      p1_nss = get_pool(winner_is_fav = p1_is_fav,  straight_sets = FALSE),
-      p2_ss  = get_pool(winner_is_fav = !p1_is_fav, straight_sets = TRUE),
-      p2_nss = get_pool(winner_is_fav = !p1_is_fav, straight_sets = FALSE)
+      p1_ss  = get_pool(p1_is_fav,  TRUE,  p1$Name, p2$Name),
+      p1_nss = get_pool(p1_is_fav,  FALSE, p1$Name, p2$Name),
+      p2_ss  = get_pool(!p1_is_fav, TRUE,  p2$Name, p1$Name),
+      p2_nss = get_pool(!p1_is_fav, FALSE, p2$Name, p1$Name)
     )
 
     # ---- NO HISTORY: leave the match out rather than invent scores ----
@@ -314,7 +359,8 @@ run_tennis_engine <- function(input_data, n_sims, config, progress_callback = NU
     mp <- mp[!is.na(prof_row)]
     mp <- cbind(mp, player_profiles[mp$prof_row, .(n_matches, ace_idx, df_idx)])
     mp <- merge(mp[n_matches >= 5], SERVE_RESCORE_POWER, by = "Tour")
-    serve_prof <- mp[, .(Name, ace_m = ace_idx^b_ace, df_m = df_idx^b_df)]
+    serve_prof <- mp[, .(Name, ace_m = ace_idx^fifelse(ace_idx < 1, b_ace_lo, b_ace),
+                         df_m = df_idx^fifelse(df_idx < 1, b_df_lo, b_df))]
   }
   serve_redraw <- function(cnt, G, rate, m) {
     ok <- !is.na(cnt) & !is.na(G)
