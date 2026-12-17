@@ -29,7 +29,7 @@
 library(data.table)
 library(readxl)
 
-CBB_ENGINE_VERSION <- "cbb-engine-v1.1 (31 Oct 2026)"
+CBB_ENGINE_VERSION <- "cbb-engine-v1.2 (17 Dec 2026)"
 CBB_ENGINE_FILE0 <- tryCatch(normalizePath(sys.frame(1)$ofile, winslash = "/"), error = function(e) NA_character_)
 # the file this engine was loaded from (found when asked, so a wrapper or a changed working directory does not matter); its md5 goes into every sheet / record
 cbb_engine_info <- function() {
@@ -132,7 +132,10 @@ cbb_default_params <- function() list(
   mn_stl = 1, mn_blk = 1, mn_to = 1, mn_ast = 1, mn_reb = 1, mn_fgm = 1, mn_ftm = 1,   # these stats are dealt as discrete multinomial draws of the team count
   mn_use_r0 = 1,             # ... from the player's shrunk baseline rate (per-stat reliability shrinkage is applied by the builder)
   ast_event = 1,             # assists as discrete events: assisted baskets by scorer, assister a teammate (never the scorer)
-  share_cap = 1)             # no per-player share cap
+  share_cap = 1,             # no per-player share cap
+  dnp_draw = 0)              # 1 = each player is in or out in each sim (chance by forecast minutes); the sheet's Params tab turns it on
+# chance a listed player gets into the game, by forecast minutes (<=5, 6-10, 11-15, 16-20, 21-25, 26+); 6,545 player-games, 2 Nov - 16 Dec 2026
+.CBB_PLAY_P <- c(.287, .807, .946, .971, .973, .987)
 
 # light foul module: only trouble-CAUSED pulls change minutes. M0 = planned floor minutes (length n); returns minutes after fouls
 cbb_foul_events <- function(M0, lam, e_k, banks, n) {
@@ -167,7 +170,7 @@ cbb_mixture_events <- function(M0, par, regular) {
 `%|||%` <- function(a, b) if (is.null(a) || !length(a) || is.na(a[1])) b else a
 # no player above `cap` minutes (matrix, one cap per sim): the excess goes to teammates in proportion to their room; the team total is kept
 cbb_min_cap_redistribute <- function(M, cap, iters = 8) {
-  for (it in seq_len(iters)) { ex <- pmax(M - cap, 0); if (all(ex < 1e-6)) break; M <- pmin(M, cap); room <- cap - M; rs <- colSums(room); M <- M + sweep(room, 2, colSums(ex) / pmax(rs, 1e-9), "*") }
+  for (it in seq_len(iters)) { ex <- pmax(M - cap, 0); if (all(ex < 1e-6)) break; M <- pmin(M, cap); room <- (cap - M) * (M > 0); rs <- colSums(room); M <- M + sweep(room, 2, colSums(ex) / pmax(rs, 1e-9), "*") }
   pmin(M, cap + 1e-9)
 }
 # game flow (2025-26 box scores, regulation games): a team's minutes by slot against the game's |margin|, and what overtime adds
@@ -308,7 +311,9 @@ cbb_core <- function(v1, n_sims, par, cb = function(detail, value) NULL) {
           if (par$foul_module && mp[i] >= 12 && !is.null(fb)) x <- cbb_foul_events(x, pf40[i] / 40, fb$e_k, fb$banks, N)
           M[i, ] <- x
         }
-        if (par$min_up < 1) for (i in which(mp >= par$min_up_from)) { d <- M[i, ] - mp[i]; M[i, ] <- mp[i] + ifelse(d > 0, d * par$min_up, d) }
+        # in or out (17 Dec 2026): minutes left on players who never get in kept the players who do play too low; the 200 are shared among those in
+        if (isTRUE(par$dnp_draw > 0)) M <- M * matrix(runif(n * N) < .CBB_PLAY_P[findInterval(mp, c(5, 10, 15, 20, 25), left.open = TRUE) + 1L], n, N)
+        if (par$min_up < 1) for (i in which(mp >= par$min_up_from)) { d <- M[i, ] - mp[i]; M[i, ] <- ifelse(M[i, ] > 0, mp[i] + ifelse(d > 0, d * par$min_up, d), 0) }
         if (par$flow) M <- M * cbb_flow_mult(abs(Md), slot, otk) else if (par$blowout_shift) M[, blow] <- M[, blow, drop = FALSE] * par$blow_factor[slot]
         Tm <- if (par$flow) 200 + 25 * otk else rep(200, N); M <- sweep(M, 2, Tm / colSums(M), "*")
         if (is.finite(par$min_cap) && par$min_cap * n >= max(Tm)) M <- cbb_min_cap_redistribute(M, matrix(par$min_cap + 5 * otk, n, N, byrow = TRUE))
@@ -559,7 +564,7 @@ run_cbb_simulation <- function(input_data, n_sims = 10000, config = NULL, progre
   sport_visuals <- list(teams = teams, player_means = player_means, team_means = team_means)
 
   # ── record: what the review needs besides the stat draws (which ride in sim_results) ────────────────────────────────────
-  record <- list(engine = cbb_engine_info(), n_sims = N, params = core$params[c("sigma_rate", "rho", "c_total", "c_margin", "p_unforced", "p_exit", "foul_module", "mixture", "blowout_shift")],
+  record <- list(engine = cbb_engine_info(), n_sims = N, params = core$params[c("sigma_rate", "rho", "c_total", "c_margin", "p_unforced", "p_exit", "foul_module", "mixture", "blowout_shift", "dnp_draw")],
                  input_format = input_data$format, fallback_teams = core$fallback_teams, pool_ess = core$ess,
                  drawn = lapply(core$drawn, function(d) list(total_mean = mean(d$total), total_sd = sd(d$total), margin_mean = mean(d$margin_fav), margin_sd = sd(d$margin_fav))),
                  minutes_mean = if (all(is.na(core$minutes))) NULL else setNames(rowMeans(core$minutes), paste(player_teams, player_names, sep = "|")))
